@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <meta charset="UTF-8">
+  <title>Twilight Lasso - Free HTML5 Game</title>
+  <meta name="description" content="Play Twilight Lasso - Tap to sling your ember orb between glowing pegs in a dusk world. Time your release at peak pulse for perfect shots.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#2a0a2e">
+  <meta property="og:title" content="Twilight Lasso - Free HTML5 Game">
+  <meta property="og:description" content="Sling your ember orb between glowing pegs. Tap at peak pulse for perfect chains.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://balinti.github.io/twilight-lasso/">
+  <meta property="og:image" content="https://balinti.github.io/twilight-lasso/preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Twilight Lasso">
+  <meta name="twitter:description" content="Sling your ember orb between glowing pegs in a dusk world.">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #0d0010;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      touch-action: none;
+    }
+    #wrap {
+      position: relative;
+      width: min(420px, 100vw);
+      height: min(750px, 100vh);
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      width: 100%; height: 100%;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+(function(){
+'use strict';
+
+// ─── Canvas setup ───────────────────────────────────────────────
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, DPR;
+
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  W = wrap.clientWidth;
+  H = wrap.clientHeight;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', () => { resize(); if (state !== 'playing') drawStart(); });
+
+// ─── State ──────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score = 0;
+let best = parseInt(localStorage.getItem('tlBest') || '0');
+let chain = 0;
+let multiplier = 1;
+let retryCount = 0;
+let bgHue = 0;
+let milestoneFlash = 0;
+let shakeX = 0, shakeFrames = 0;
+let surgeMode = false, surgeTimer = 0;
+let surgeMultiplier = 1;
+let demoTimer = 0;
+let demoActive = false;
+const SURGE_DURATION = 8 * 60;
+
+// ─── Particles ──────────────────────────────────────────────────
+let particles = [];
+let floatingTexts = [];
+
+function spawnParticles(x, y, count, hue, speed) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const v = speed * (0.4 + Math.random() * 0.8);
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * v,
+      vy: Math.sin(angle) * v,
+      life: 1,
+      decay: 0.03 + Math.random() * 0.03,
+      r: 2 + Math.random() * 3,
+      hue: hue + (Math.random() - 0.5) * 30,
+      gravity: 0.08
+    });
+  }
+}
+
+function spawnText(x, y, text, color) {
+  floatingTexts.push({ x, y, text, color, life: 1, vy: -1.2 });
+}
+
+// ─── Peg Constellation ──────────────────────────────────────────
+// Fixed per page-load; reset only on reload
+let pegs = [];
+let pegCount = 3;
+
+const PEG_R = 18;
+const CATCH_R = 34; // generous on start
+
+function buildConstellation(count) {
+  pegs = [];
+  const cx = W / 2, cy = H / 2;
+  const margin = 80;
+  const positions = [
+    { x: cx - W * 0.22, y: cy - H * 0.18 },
+    { x: cx + W * 0.25, y: cy - H * 0.08 },
+    { x: cx,            y: cy + H * 0.20 },
+    { x: cx - W * 0.18, y: cy + H * 0.05 },
+    { x: cx + W * 0.15, y: cy - H * 0.25 },
+  ];
+  const jitter = 14;
+  for (let i = 0; i < count; i++) {
+    const base = positions[i % positions.length];
+    pegs.push({
+      x: Math.max(margin, Math.min(W - margin, base.x + (Math.random() - 0.5) * jitter)),
+      y: Math.max(margin, Math.min(H - margin, base.y + (Math.random() - 0.5) * jitter)),
+      phase: (Math.PI * 2 / count) * i,
+      pulseSpeed: 0.04 + i * 0.003,
+      orbitAngle: 0,
+      orbitSpeed: 0.0,
+      orbitR: 0,
+    });
+  }
+}
+
+buildConstellation(3);
+
+function setPegDifficulty() {
+  const s = score;
+  // Rotation around arena center
+  const rot = s >= 11 ? (0.003 + Math.min((s - 11) * 0.0001, 0.007)) : 0;
+  const cx = W / 2, cy = H / 2;
+
+  for (let i = 0; i < pegs.length; i++) {
+    const peg = pegs[i];
+    // Assign orbit speed based on difficulty
+    if (s >= 11 && peg.orbitR === 0) {
+      // Give each peg an orbit around arena center
+      const dx = peg.x - cx, dy = peg.y - cy;
+      peg.orbitR = Math.sqrt(dx * dx + dy * dy);
+      peg.orbitAngle = Math.atan2(dy, dx);
+      peg.baseOrbitSpeed = (i % 2 === 0 ? 1 : -1) * (0.004 + i * 0.001);
+    }
+    peg.orbitSpeed = (s >= 11) ? peg.baseOrbitSpeed || 0 : 0;
+
+    // Ghost peg
+    peg.ghost = (s >= 51 && i === (Math.floor(s / 8) % pegs.length));
+
+    // Pulse speed
+    peg.pulseSpeed = 0.04 + i * 0.003 + Math.min(s * 0.0003, 0.015);
+    if (surgeMode) peg.pulseSpeed *= 1.5;
+  }
+}
+
+// ─── Orb ────────────────────────────────────────────────────────
+const ORB_R = 10;
+let orb = {
+  x: 0, y: 0,
+  pegIdx: 0,       // current peg index
+  orbitAngle: 0,
+  orbitRadius: 52,
+  orbitSpeed: 0.055,
+  // sling arc
+  slinging: false,
+  targetPeg: -1,
+  t: 0,
+  arcDuration: 22,
+  ax: 0, ay: 0,    // arc control points
+  bx: 0, by: 0,
+  sx: 0, sy: 0,    // start
+  ex: 0, ey: 0,    // end
+  trail: [],
+  dead: false,
+  deadVx: 0, deadVy: 0,
+  deadScale: 1,
+};
+
+function initOrb() {
+  orb.pegIdx = 0;
+  orb.orbitAngle = -Math.PI / 2;
+  orb.orbitRadius = 52;
+  orb.orbitSpeed = 0.055;
+  orb.slinging = false;
+  orb.targetPeg = -1;
+  orb.t = 0;
+  orb.dead = false;
+  orb.deadScale = 1;
+  orb.trail = [];
+}
+
+function getOrbPos() {
+  const peg = pegs[orb.pegIdx];
+  return {
+    x: peg.x + Math.cos(orb.orbitAngle) * orb.orbitRadius,
+    y: peg.y + Math.sin(orb.orbitAngle) * orb.orbitRadius
+  };
+}
+
+// ─── Game Init ──────────────────────────────────────────────────
+function startGame() {
+  score = 0; chain = 0; multiplier = 1;
+  surgeMode = false; surgeTimer = 0; surgeMultiplier = 1;
+  particles = []; floatingTexts = [];
+  milestoneFlash = 0;
+  shakeX = 0; shakeFrames = 0;
+  bgHue = 0;
+  pegCount = 3;
+  buildConstellation(pegCount);
+  initOrb();
+  setPegDifficulty();
+  state = 'playing';
+  demoActive = false;
+}
+
+// ─── Next Peg ────────────────────────────────────────────────────
+function getNextPeg() {
+  // Pick any peg that isn't current, isn't ghost
+  const candidates = [];
+  for (let i = 0; i < pegs.length; i++) {
+    if (i === orb.pegIdx) continue;
+    if (pegs[i].ghost) continue;
+    candidates.push(i);
+  }
+  if (candidates.length === 0) {
+    // fallback: any non-current
+    for (let i = 0; i < pegs.length; i++) {
+      if (i !== orb.pegIdx) candidates.push(i);
+    }
+  }
+  // Prefer pegs that are reachable (not too far off screen)
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
+// ─── Sling ───────────────────────────────────────────────────────
+function doSling() {
+  if (orb.slinging || orb.dead) return;
+
+  const pos = getOrbPos();
+  const tPeg = getNextPeg();
+  if (tPeg < 0) return;
+
+  const target = pegs[tPeg];
+
+  // Bezier control points: curve outward
+  const midX = (pos.x + target.x) / 2;
+  const midY = (pos.y + target.y) / 2;
+  const perpX = -(target.y - pos.y) * 0.4;
+  const perpY = (target.x - pos.x) * 0.4;
+
+  orb.slinging = true;
+  orb.targetPeg = tPeg;
+  orb.t = 0;
+  orb.sx = pos.x; orb.sy = pos.y;
+  orb.ex = target.x + Math.cos(orb.orbitAngle + Math.PI) * orb.orbitRadius;
+  orb.ey = target.y + Math.sin(orb.orbitAngle + Math.PI) * orb.orbitRadius;
+  orb.ax = midX + perpX;
+  orb.ay = midY + perpY;
+
+  // Timing quality
+  const peg = pegs[orb.pegIdx];
+  const pulse = (Math.sin(peg.phase) + 1) / 2;
+  const isPerfect = pulse > 0.8;
+  const isWeak = pulse < 0.25;
+
+  orb.arcDuration = isWeak ? 30 : isPerfect ? 16 : 22;
+  if (surgeMode) orb.arcDuration = Math.max(12, orb.arcDuration - 4);
+
+  if (isPerfect) {
+    spawnParticles(pos.x, pos.y, 20, 30, 4);
+    spawnText(pos.x, pos.y - 20, 'PERFECT!', '#fff7a0');
+    chain++;
+    multiplier = Math.min(5, 1 + Math.floor(chain / 3));
+  } else if (isWeak) {
+    chain = 0; multiplier = 1;
+  } else {
+    chain++;
+    multiplier = Math.min(5, 1 + Math.floor(chain / 3));
+  }
+}
+
+// ─── Input ───────────────────────────────────────────────────────
+function handleInput() {
+  if (state === 'start') { startGame(); return; }
+  if (state === 'gameover') { retryCount++; startGame(); return; }
+  if (state === 'playing') { doSling(); }
+}
+
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); handleInput(); });
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); handleInput(); }
+});
+
+// ─── Update ──────────────────────────────────────────────────────
+let frame = 0;
+
+function update() {
+  frame++;
+  bgHue = (bgHue + 0.1) % 360;
+
+  // Demo idle
+  if (state === 'start') {
+    demoTimer++;
+    if (demoTimer > 480 && !demoActive) demoActive = true;
+    if (demoActive) {
+      // Auto-sling for demo
+      if (frame % 35 === 0) doSlingDemo();
+    }
+  }
+
+  if (state !== 'playing') { updateParticles(); return; }
+
+  setPegDifficulty();
+
+  // Move orbiting pegs
+  const cx = W / 2, cy = H / 2;
+  for (const peg of pegs) {
+    if (peg.orbitSpeed) {
+      peg.orbitAngle += peg.orbitSpeed;
+      peg.x = cx + Math.cos(peg.orbitAngle) * peg.orbitR;
+      peg.y = cy + Math.sin(peg.orbitAngle) * peg.orbitR;
+      // keep in bounds
+      peg.x = Math.max(60, Math.min(W - 60, peg.x));
+      peg.y = Math.max(60, Math.min(H - 60, peg.y));
+    }
+    peg.phase += peg.pulseSpeed;
+  }
+
+  // Surge mode
+  if (surgeMode) {
+    surgeTimer--;
+    if (surgeTimer <= 0) {
+      surgeMode = false;
+      surgeMultiplier = 2;
+      spawnText(W / 2, H * 0.3, 'SURGE SURVIVED! ×2', '#ffe066');
+    }
+  }
+
+  // Orb
+  if (orb.dead) {
+    orb.x += orb.deadVx;
+    orb.y += orb.deadVy;
+    orb.deadVy += 0.15;
+    orb.deadScale *= 0.95;
+    orb.trail.push({ x: orb.x, y: orb.y, life: 1 });
+    if (orb.trail.length > 18) orb.trail.shift();
+    for (const t of orb.trail) t.life -= 0.06;
+
+    if (orb.deadScale < 0.05 || orb.y > H + 50) {
+      setTimeout(() => { state = 'gameover'; }, 300);
+      orb.dead = false;
+    }
+    updateParticles();
+    return;
+  }
+
+  if (orb.slinging) {
+    orb.t += 1 / orb.arcDuration;
+    const t = Math.min(orb.t, 1);
+    const mt = 1 - t;
+    // Quadratic bezier
+    orb.x = mt * mt * orb.sx + 2 * mt * t * orb.ax + t * t * orb.ex;
+    orb.y = mt * mt * orb.sy + 2 * mt * t * orb.ay + t * t * orb.ey;
+
+    orb.trail.push({ x: orb.x, y: orb.y, life: 1 });
+    if (orb.trail.length > 14) orb.trail.shift();
+
+    if (orb.t >= 1) {
+      // Check catch
+      const tpeg = pegs[orb.targetPeg];
+      const dx = orb.x - tpeg.x, dy = orb.y - tpeg.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const catchR = CATCH_R - Math.min(score * 0.15, 14);
+
+      if (dist < catchR + ORB_R) {
+        // Caught!
+        orb.pegIdx = orb.targetPeg;
+        orb.slinging = false;
+        orb.targetPeg = -1;
+        orb.orbitAngle = Math.atan2(orb.y - tpeg.y, orb.x - tpeg.x);
+
+        score += multiplier * surgeMultiplier;
+        if (score > best) best = score;
+        localStorage.setItem('tlBest', best);
+
+        spawnParticles(tpeg.x, tpeg.y, 8, 25, 2.5);
+
+        // Milestone
+        if (score % 10 === 0 && score > 0) {
+          milestoneFlash = 12;
+          const msgs = ['NICE!', 'HEAT!', 'ON FIRE!', 'UNSTOPPABLE!'];
+          spawnText(W / 2, H * 0.35, msgs[Math.min(Math.floor(score / 10) - 1, msgs.length - 1)] || 'LEGEND!', '#ffcc44');
+        }
+
+        // Difficulty upgrades
+        if (score === 26 && pegCount < 4) {
+          pegCount = 4;
+          pegs.push({
+            x: W * 0.55, y: H * 0.65,
+            phase: Math.PI * 1.3,
+            pulseSpeed: 0.046,
+            orbitAngle: 0, orbitSpeed: 0, orbitR: 0
+          });
+          spawnText(W / 2, H * 0.4, 'NEW PEG!', '#aaffcc');
+        }
+
+        // Surge mode trigger
+        if (!surgeMode && score > 0 && score % 40 === 0) {
+          surgeMode = true;
+          surgeTimer = SURGE_DURATION;
+          surgeMultiplier = 1;
+          spawnText(W / 2, H * 0.28, '⚡ SURGE MODE!', '#ff6b47');
+        }
+
+        // Peg orbit speed boost
+        orb.orbitSpeed = 0.055 + Math.min(score * 0.0004, 0.03);
+        if (surgeMode) orb.orbitSpeed *= 1.3;
+
+      } else {
+        // Missed!
+        orb.dead = true;
+        const vel = 3.5;
+        orb.deadVx = (orb.x - pegs[orb.pegIdx].x) * 0.08;
+        orb.deadVy = -vel;
+        triggerShake();
+        spawnParticles(orb.x, orb.y, 30, 20, 3.5);
+      }
+    }
+  } else {
+    // Orbiting
+    orb.orbitAngle += orb.orbitSpeed;
+    const pos = getOrbPos();
+    orb.x = pos.x; orb.y = pos.y;
+    orb.trail.push({ x: orb.x, y: orb.y, life: 1 });
+    if (orb.trail.length > 14) orb.trail.shift();
+
+    // Out of bounds check
+    if (orb.x < -50 || orb.x > W + 50 || orb.y < -50 || orb.y > H + 50) {
+      orb.dead = true; orb.deadVx = 0; orb.deadVy = 0;
+      triggerShake();
+    }
+  }
+
+  for (const t of orb.trail) t.life -= 0.07;
+
+  updateParticles();
+  updateTexts();
+
+  if (shakeFrames > 0) {
+    shakeFrames--;
+    shakeX = shakeFrames > 0 ? (Math.random() - 0.5) * 8 : 0;
+  }
+
+  if (milestoneFlash > 0) milestoneFlash--;
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vy += p.gravity;
+    p.life -= p.decay;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function updateTexts() {
+  for (let i = floatingTexts.length - 1; i >= 0; i--) {
+    const t = floatingTexts[i];
+    t.y += t.vy; t.life -= 0.025;
+    if (t.life <= 0) floatingTexts.splice(i, 1);
+  }
+}
+
+function triggerShake() {
+  shakeFrames = 12;
+}
+
+// Demo sling (AI-controlled)
+function doSlingDemo() {
+  if (!orb.slinging && !orb.dead) doSling();
+}
+
+// ─── Draw ────────────────────────────────────────────────────────
+function drawBg() {
+  // Drifting sunset bands
+  const driftOffset = (frame * 0.25) % H;
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  const h1 = (bgHue + 200) % 360;
+  grad.addColorStop(0, `hsl(${h1 + 30}, 60%, 8%)`);
+  grad.addColorStop(0.35, `hsl(${h1 + 15}, 55%, 12%)`);
+  grad.addColorStop(0.7, `hsl(${h1}, 50%, 16%)`);
+  grad.addColorStop(1, `hsl(${h1 - 20}, 40%, 9%)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle drifting bands
+  for (let b = 0; b < 4; b++) {
+    const by = ((H * 0.25 * b - driftOffset * (b + 1) * 0.3) % H + H) % H;
+    const bandGrad = ctx.createLinearGradient(0, by - 30, 0, by + 30);
+    bandGrad.addColorStop(0, 'rgba(255,107,71,0)');
+    bandGrad.addColorStop(0.5, `rgba(255,107,71,${0.03 + b * 0.01})`);
+    bandGrad.addColorStop(1, 'rgba(255,107,71,0)');
+    ctx.fillStyle = bandGrad;
+    ctx.fillRect(0, by - 30, W, 60);
+  }
+}
+
+function drawPegs() {
+  const t = frame;
+  for (let i = 0; i < pegs.length; i++) {
+    const peg = pegs[i];
+    const pulse = (Math.sin(peg.phase) + 1) / 2; // 0..1
+    const isPeak = pulse > 0.8;
+
+    ctx.save();
+    ctx.translate(peg.x, peg.y);
+
+    if (peg.ghost) {
+      ctx.globalAlpha = 0.3;
+    }
+
+    // 3 concentric pulse rings
+    for (let r = 0; r < 3; r++) {
+      const ringPhase = (peg.phase - r * 0.6) % (Math.PI * 2);
+      const ringPulse = (Math.sin(ringPhase) + 1) / 2;
+      const ringR = PEG_R + 12 + r * 10 + ringPulse * 8;
+      const alpha = isPeak ? 0.6 - r * 0.15 : 0.2 - r * 0.05;
+      const ringHue = 20 + i * 15;
+      ctx.beginPath();
+      ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+      ctx.strokeStyle = `hsla(${ringHue}, 90%, ${isPeak ? 90 : 65}%, ${alpha})`;
+      ctx.lineWidth = isPeak ? 2 : 1;
+      ctx.stroke();
+    }
+
+    // Glow
+    const glowR = PEG_R + pulse * 12;
+    const glow = ctx.createRadialGradient(0, 0, PEG_R * 0.3, 0, 0, glowR + 10);
+    glow.addColorStop(0, `hsla(30, 100%, ${50 + pulse * 40}%, ${0.6 + pulse * 0.3})`);
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.beginPath();
+    ctx.arc(0, 0, glowR + 10, 0, Math.PI * 2);
+    ctx.fillStyle = glow;
+    ctx.fill();
+
+    // Peg body
+    const pegGrad = ctx.createRadialGradient(-3, -3, 1, 0, 0, PEG_R);
+    pegGrad.addColorStop(0, `hsl(40, 80%, ${70 + pulse * 20}%)`);
+    pegGrad.addColorStop(1, `hsl(20, 70%, 30%)`);
+    ctx.beginPath();
+    ctx.arc(0, 0, PEG_R, 0, Math.PI * 2);
+    ctx.fillStyle = pegGrad;
+    ctx.fill();
+    ctx.strokeStyle = `hsla(40, 100%, 80%, ${0.4 + pulse * 0.4})`;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
+
+function drawOrb() {
+  if (!orb.x && !orb.y) return;
+  const tailLen = orb.trail.length;
+
+  // Trail
+  for (let i = 0; i < tailLen; i++) {
+    const t = orb.trail[i];
+    if (t.life <= 0) continue;
+    const tf = i / tailLen;
+    const hue = 20 + tf * 30;
+    const r = ORB_R * 0.7 * (i / tailLen) * t.life;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${hue}, 90%, 70%, ${t.life * 0.6 * tf})`;
+    ctx.fill();
+  }
+
+  // Orb glow
+  const scale = orb.dead ? orb.deadScale : 1;
+  const glow = ctx.createRadialGradient(orb.x, orb.y, 0, orb.x, orb.y, ORB_R * 3.5 * scale);
+  glow.addColorStop(0, 'rgba(255,220,120,0.7)');
+  glow.addColorStop(0.4, 'rgba(255,100,30,0.3)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.beginPath();
+  ctx.arc(orb.x, orb.y, ORB_R * 3.5 * scale, 0, Math.PI * 2);
+  ctx.fillStyle = glow;
+  ctx.fill();
+
+  // Orb core
+  const orbGrad = ctx.createRadialGradient(orb.x - 2 * scale, orb.y - 2 * scale, 1, orb.x, orb.y, ORB_R * scale);
+  orbGrad.addColorStop(0, '#fffde0');
+  orbGrad.addColorStop(0.5, '#ffa040');
+  orbGrad.addColorStop(1, '#c03000');
+  ctx.beginPath();
+  ctx.arc(orb.x, orb.y, ORB_R * scale, 0, Math.PI * 2);
+  ctx.fillStyle = orbGrad;
+  ctx.fill();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${p.hue}, 90%, 70%, ${p.life * 0.9})`;
+    ctx.fill();
+  }
+}
+
+function drawTexts() {
+  for (const t of floatingTexts) {
+    ctx.save();
+    ctx.globalAlpha = t.life;
+    ctx.font = `bold ${18}px 'Segoe UI', system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = t.color;
+    ctx.shadowColor = t.color;
+    ctx.shadowBlur = 12;
+    ctx.fillText(t.text, t.x, t.y);
+    ctx.restore();
+  }
+}
+
+function drawHUD() {
+  if (state !== 'playing') return;
+
+  // Milestone flash overlay
+  if (milestoneFlash > 0) {
+    ctx.fillStyle = `rgba(255,200,80,${milestoneFlash / 12 * 0.12})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // Surge overlay
+  if (surgeMode) {
+    const surgeAlpha = 0.05 + Math.abs(Math.sin(frame * 0.1)) * 0.05;
+    ctx.fillStyle = `rgba(255, 80, 20, ${surgeAlpha})`;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.font = `bold 13px 'Segoe UI', system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff6b47';
+    ctx.shadowColor = '#ff6b47';
+    ctx.shadowBlur = 8;
+    ctx.fillText(`⚡ SURGE ${Math.ceil(surgeTimer / 60)}s`, W / 2, 36);
+    ctx.restore();
+  }
+
+  // Score
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.font = `bold 28px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = 'rgba(255,150,50,0.8)';
+  ctx.shadowBlur = 16;
+  ctx.fillText(score, 18, 42);
+  ctx.font = `14px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.shadowBlur = 0;
+  ctx.fillText(`BEST: ${best}`, 18, 62);
+  ctx.restore();
+
+  // Chain / multiplier
+  if (chain > 0) {
+    ctx.save();
+    ctx.textAlign = 'right';
+    ctx.font = `bold 18px 'Segoe UI', system-ui, sans-serif`;
+    ctx.fillStyle = `hsl(${40 + chain * 5}, 100%, 70%)`;
+    ctx.shadowColor = ctx.fillStyle;
+    ctx.shadowBlur = 10;
+    ctx.fillText(`×${multiplier}  CHAIN:${chain}`, W - 18, 42);
+    ctx.restore();
+  }
+}
+
+function drawStart() {
+  drawBg();
+
+  // If demo is active, draw game elements
+  if (demoActive) {
+    updatePegsDemo();
+    drawPegs();
+    drawOrb();
+    drawParticles();
+    // Dim overlay
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // Title
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const titleY = H * 0.38;
+  ctx.font = `bold 48px 'Segoe UI', system-ui, sans-serif`;
+  const titleGrad = ctx.createLinearGradient(W / 2 - 140, titleY, W / 2 + 140, titleY);
+  titleGrad.addColorStop(0, '#FF6B47');
+  titleGrad.addColorStop(0.5, '#FFD700');
+  titleGrad.addColorStop(1, '#FF8C42');
+  ctx.fillStyle = titleGrad;
+  ctx.shadowColor = '#FF6B47';
+  ctx.shadowBlur = 30;
+  ctx.fillText('TWILIGHT', W / 2, titleY - 26);
+  ctx.fillText('LASSO', W / 2, titleY + 34);
+
+  ctx.font = `16px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.shadowBlur = 0;
+  ctx.fillText('Sling your ember orb', W / 2, titleY + 80);
+  ctx.fillText('Tap at peak glow for PERFECT shots', W / 2, titleY + 102);
+
+  // Tap to start pulse
+  const pulse = (Math.sin(frame * 0.06) + 1) / 2;
+  ctx.font = `bold 20px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle = `rgba(255,220,100,${0.5 + pulse * 0.5})`;
+  ctx.shadowColor = '#FFD700';
+  ctx.shadowBlur = 10 + pulse * 10;
+  ctx.fillText('TAP TO START', W / 2, H * 0.72);
+
+  if (best > 0) {
+    ctx.font = `14px 'Segoe UI', system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.shadowBlur = 0;
+    ctx.fillText(`Best: ${best}`, W / 2, H * 0.78);
+  }
+
+  ctx.restore();
+}
+
+function updatePegsDemo() {
+  for (const peg of pegs) peg.phase += peg.pulseSpeed || 0.04;
+  if (!orb.x) { orb.x = pegs[0].x + 50; orb.y = pegs[0].y; }
+}
+
+function drawGameOver() {
+  drawBg();
+  drawPegs();
+  drawParticles();
+  drawTexts();
+
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const cy = H * 0.42;
+
+  ctx.font = `bold 38px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle = '#FF6B47';
+  ctx.shadowColor = '#FF6B47';
+  ctx.shadowBlur = 20;
+  ctx.fillText('GAME OVER', W / 2, cy - 20);
+
+  ctx.font = `bold 56px 'Segoe UI', system-ui, sans-serif`;
+  const scoreGrad = ctx.createLinearGradient(W / 2 - 60, cy + 40, W / 2 + 60, cy + 40);
+  scoreGrad.addColorStop(0, '#FFB347');
+  scoreGrad.addColorStop(1, '#FFD700');
+  ctx.fillStyle = scoreGrad;
+  ctx.shadowColor = '#FFB347';
+  ctx.shadowBlur = 24;
+  ctx.fillText(score, W / 2, cy + 50);
+
+  ctx.font = `16px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.shadowBlur = 0;
+  ctx.fillText(`BEST: ${best}`, W / 2, cy + 100);
+
+  const pulse = (Math.sin(frame * 0.07) + 1) / 2;
+  ctx.font = `bold 20px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle = `rgba(255,220,100,${0.55 + pulse * 0.45})`;
+  ctx.shadowColor = '#FFD700';
+  ctx.shadowBlur = 8 + pulse * 12;
+  ctx.fillText('TAP TO RETRY', W / 2, H * 0.73);
+
+  ctx.restore();
+}
+
+// ─── Main loop ───────────────────────────────────────────────────
+function loop() {
+  requestAnimationFrame(loop);
+  update();
+
+  const shake = shakeFrames > 0;
+  if (shake) ctx.save();
+  if (shake) ctx.translate(shakeX, 0);
+
+  if (state === 'start') {
+    drawStart();
+  } else if (state === 'playing') {
+    drawBg();
+    drawPegs();
+    drawOrb();
+    drawParticles();
+    drawTexts();
+    drawHUD();
+  } else if (state === 'gameover') {
+    drawGameOver();
+  }
+
+  if (shake) ctx.restore();
+}
+
+loop();
+
+})();
+</script>
+</body>
+</html>

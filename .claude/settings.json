@@ -1,0 +1,1 @@
+{"permissions":{"allow":["bash(git *)","bash(gh *)","bash(mkdir *)","write(**)","read(**)","edit(**)"],"deny":[]}}
